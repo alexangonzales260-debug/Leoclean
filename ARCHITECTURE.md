@@ -52,6 +52,12 @@ leoclean/
 
 **Regla de capas:** `core/` nunca importa GTK (puro Python + stdlib), `ui/` consume `core/` vía callbacks `GLib.idle_add`. Escaneo en hilos → la UI nunca se bloquea.
 
+**Regla de empaquetado:** Todo módulo nuevo en `leoclean/core/` debe ser empaquetado por `build.sh` (`build.sh` copia todos los `*.py` de `leoclean/core/` al `.deb`, excluyendo `__pycache__`).
+
+**Regla de papelera:** Nunca aplicar `trash_file` a rutas dentro de `~/.local/share/Trash`: la papelera se vacía (`empty_trash()`), no se envía a sí misma.
+
+**Regla de limpieza de vistas:** `clear_rows` debe filtrar con `isinstance(child, Adw.ActionRow)` y eliminar solo filas, nunca el GtkBox interno de un `Adw.PreferencesGroup`.
+
 ---
 
 ## 2. Librerías (3) para escaneo y cálculo de tamaños

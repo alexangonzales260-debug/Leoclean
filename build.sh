@@ -24,8 +24,9 @@ chmod 755 "$STAGE"/usr/bin/$PKG
 # ----------------------------------------
 
 cp "$PKG"/__init__.py      "$STAGE"/usr/lib/python3/dist-packages/$PKG/
-cp "$PKG"/core/__init__.py "$STAGE"/usr/lib/python3/dist-packages/$PKG/core/
-cp "$PKG"/core/scanner.py  "$STAGE"/usr/lib/python3/dist-packages/$PKG/core/
+for f in "$PKG"/core/*.py; do
+    cp "$f" "$STAGE"/usr/lib/python3/dist-packages/$PKG/core/
+done
 gzip -9nc debian/changelog > "$STAGE"/usr/share/doc/$PKG/changelog.gz
 
 cat > "$STAGE"/usr/share/applications/leoclean.desktop <<'DESKTOP'

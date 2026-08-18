@@ -6,10 +6,12 @@ import threading
 import gi
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 gi.require_version("Adw", "1")
 
-from gi.repository import Adw, Gio, GLib, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
+from leoclean.core.cleaner import JunkScanner, empty_trash, trash_file
 from leoclean.core.scanner import (
     CATEGORIES,
     DiskScanner,
@@ -18,9 +20,58 @@ from leoclean.core.scanner import (
     mime_category,
 )
 
+CSS = """
+window.background {
+    background-color: #1e1e2e;
+}
+
+.card {
+    border-radius: 12px;
+    background-color: #2a2a3c;
+    border: 1px solid #3a3a4c;
+    padding: 12px;
+}
+
+.card .title-2 {
+    color: #cdd6f4;
+}
+
+.preferences-group {
+    background-color: #2a2a3c;
+    border-radius: 12px;
+}
+
+.scan-button {
+    border-radius: 9999px;
+    min-width: 120px;
+    min-height: 120px;
+    background-image: none;
+    background-color: #7c3aed;
+    color: #ffffff;
+    border: none;
+}
+
+.scan-button:hover {
+    background-color: #8b4af0;
+}
+
+.scan-button:active {
+    background-color: #6b2bd3;
+}
+
+.scan-button:hover:disabled {
+    background-color: #3a3a4c;
+}
+
+.scan-button label {
+    font-weight: bold;
+    font-size: 16px;
+}
+"""
+
 
 class FilesView(Gtk.ScrolledWindow):
-    def __init__(self) -> None:
+    def __init__(self, on_scan=None) -> None:
         super().__init__()
         self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
 
@@ -29,6 +80,14 @@ class FilesView(Gtk.ScrolledWindow):
         box.set_margin_bottom(24)
         box.set_margin_start(24)
         box.set_margin_end(24)
+
+        scan_holder = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, halign=Gtk.Align.CENTER)
+        scan_button = Gtk.Button(label="ESCANEAR")
+        scan_button.add_css_class("scan-button")
+        if on_scan is not None:
+            scan_button.connect("clicked", lambda _b: on_scan())
+        scan_holder.append(scan_button)
+        box.append(scan_holder)
 
         self._rows: list[tuple[LargeFile, Adw.ActionRow]] = []
         self._current_category = "Todo"
@@ -111,7 +170,8 @@ class FilesView(Gtk.ScrolledWindow):
         child = self.group.get_first_child()
         while child is not None:
             next_child = child.get_next_sibling()
-            self.group.remove(child)
+            if isinstance(child, Adw.ActionRow):
+                self.group.remove(child)
             child = next_child
 
     def set_scanning(self, folder: str) -> None:
@@ -172,21 +232,102 @@ class FilesView(Gtk.ScrolledWindow):
         self.status_label.set_label(f"Mostrando {shown} de {len(self._rows)} archivos")
 
 
-class MainWindow(Adw.ApplicationWindow):
-    CATEGORY_ITEMS = ("Todo",) + CATEGORIES
-    CATEGORY_ICONS = {
-        "Todo": "view-list-symbolic",
-        "Videos": "video-x-generic-symbolic",
-        "Imágenes": "image-x-generic-symbolic",
-        "Documentos": "x-office-document-symbolic",
-        "Comprimidos": "package-x-generic-symbolic",
+class CleanupView(Gtk.ScrolledWindow):
+    __gsignals__ = {
+        "cleanup-progress": (GObject.SignalFlags.RUN_FIRST, None, (int, int)),
+        "cleanup-finished": (GObject.SignalFlags.RUN_FIRST, None, ()),
     }
+
+    def __init__(self, on_confirm_clean=None) -> None:
+        super().__init__()
+        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_margin_top(24)
+        box.set_margin_bottom(24)
+        box.set_margin_start(24)
+        box.set_margin_end(24)
+
+        button_holder = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, halign=Gtk.Align.CENTER)
+        self.clean_button = Gtk.Button(label="LIMPIAR TODO")
+        self.clean_button.add_css_class("scan-button")
+        if on_confirm_clean is not None:
+            self.clean_button.connect("clicked", lambda _b: on_confirm_clean())
+        button_holder.append(self.clean_button)
+        box.append(button_holder)
+
+        self.status_label = Gtk.Label(label="Listo para limpiar", xalign=0.0)
+        self.status_label.add_css_class("dim-label")
+        box.append(self.status_label)
+
+        self.progress_bar = Gtk.ProgressBar()
+        self.progress_bar.set_show_text(True)
+        self.progress_bar.set_fraction(0.0)
+        self.progress_bar.set_visible(False)
+        box.append(self.progress_bar)
+
+        self.group = Adw.PreferencesGroup(title="Categorías de limpieza", description="")
+        box.append(self.group)
+
+        clamp = Adw.Clamp(maximum_size=900)
+        clamp.set_child(box)
+        self.set_child(clamp)
+
+    def clear_rows(self) -> None:
+        child = self.group.get_first_child()
+        while child is not None:
+            next_child = child.get_next_sibling()
+            if isinstance(child, Adw.ActionRow):
+                self.group.remove(child)
+            child = next_child
+
+    def populate(self, junk_scanner: JunkScanner) -> None:
+        self.clear_rows()
+        for cat in junk_scanner.categories:
+            row = Adw.ActionRow(title=cat.name)
+            row.set_subtitle(f"{len(cat.files)} archivos")
+            row.add_prefix(Gtk.Image.new_from_icon_name(cat.icon))
+
+            size_label = Gtk.Label(label=f"{cat.size_mb:.2f} MB")
+            size_label.add_css_class("dim-label")
+            row.add_suffix(size_label)
+            self.group.add(row)
+
+    def set_status(self, text: str) -> None:
+        self.status_label.set_label(text)
+
+    def set_cleaning(self, active: bool) -> None:
+        self.clean_button.set_sensitive(not active)
+        if active:
+            self.set_status("Limpiando…")
+            self.progress_bar.set_visible(True)
+            self.progress_bar.set_fraction(0.0)
+        else:
+            self.progress_bar.set_visible(False)
+
+
+def _placeholder_view(text: str) -> Gtk.Widget:
+    label = Gtk.Label(label="Próximamente", hexpand=True, vexpand=True)
+    label.add_css_class("title-1")
+    label.add_css_class("dim-label")
+    return label
+
+
+class MainWindow(Adw.ApplicationWindow):
+    MODULES = (
+        ("Limpieza", "user-trash-symbolic", "limpieza"),
+        ("Archivos Grandes", "folder-open-symbolic", "archivos"),
+        ("Salud", "emblem-important-symbolic", "salud"),
+        ("Arranque", "system-run-symbolic", "arranque"),
+    )
 
     def __init__(self, app: Adw.Application, default_path: str) -> None:
         super().__init__(application=app)
         self.set_default_size(980, 640)
         self.scanner = DiskScanner(default_path, top_n=100)
         self._current_path = default_path
+        self.junk = JunkScanner()
+        self._cleaning = False
 
         headerbar = Adw.HeaderBar()
         self.title_widget = Adw.WindowTitle(title="Leoclean", subtitle=default_path)
@@ -207,30 +348,46 @@ class MainWindow(Adw.ApplicationWindow):
         toolbar = Adw.ToolbarView()
         toolbar.add_top_bar(headerbar)
 
-        self.files_view = FilesView()
+        self.files_view = FilesView(on_scan=self._start_scan)
         self.files_view.set_vexpand(True)
         self.files_view.set_hexpand(True)
 
+        self.cleanup_view = CleanupView(on_confirm_clean=self._confirm_clean)
+        self.cleanup_view.set_vexpand(True)
+        self.cleanup_view.set_hexpand(True)
+        self.cleanup_view.connect("cleanup-progress", self._on_cleanup_progress)
+        self.cleanup_view.connect("cleanup-finished", self._on_cleanup_finished)
+
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.stack.add_named(self.files_view, "archivos")
+        self.stack.add_named(self.cleanup_view, "limpieza")
+        for name, _icon, key in self.MODULES:
+            if key not in ("archivos", "limpieza"):
+                self.stack.add_named(_placeholder_view(name), key)
+        self.stack.set_vexpand(True)
+        self.stack.set_hexpand(True)
+
         content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         content.append(self._build_sidebar())
-        content.append(self.files_view)
+        content.append(self.stack)
 
         toolbar.set_content(content)
         self.set_content(toolbar)
 
+        self.stack.set_visible_child_name("archivos")
         self._start_scan()
+        self._refresh_cleanup_panel()
 
     def _build_sidebar(self) -> Gtk.Widget:
         listbox = Gtk.ListBox()
         listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
-        for name in self.CATEGORY_ITEMS:
+        for name, icon, _key in self.MODULES:
             row = Adw.ActionRow(title=name)
-            row.add_prefix(
-                Gtk.Image.new_from_icon_name(self.CATEGORY_ICONS[name])
-            )
+            row.add_prefix(Gtk.Image.new_from_icon_name(icon))
             listbox.append(row)
-        listbox.connect("row-selected", self._on_category_selected)
-        listbox.select_row(listbox.get_row_at_index(0))
+        listbox.connect("row-selected", self._on_module_selected)
+        listbox.select_row(listbox.get_row_at_index(1))
 
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -239,10 +396,11 @@ class MainWindow(Adw.ApplicationWindow):
         scroller.add_css_class("navigation-sidebar")
         return scroller
 
-    def _on_category_selected(self, listbox: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
+    def _on_module_selected(self, listbox: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
         if row is None:
             return
-        self.files_view.set_category(self.CATEGORY_ITEMS[row.get_index()])
+        _name, _icon, key = self.MODULES[row.get_index()]
+        self.stack.set_visible_child_name(key)
 
     def _set_folder(self, path: str) -> None:
         self._current_path = path
@@ -263,6 +421,96 @@ class MainWindow(Adw.ApplicationWindow):
             report = None
             error = str(exc)
         GLib.idle_add(self.files_view.show_results, report, self._current_path, error)
+
+    def _refresh_cleanup_panel(self) -> None:
+        thread = threading.Thread(target=self._cleanup_refresh_worker, daemon=True)
+        thread.start()
+
+    def _cleanup_refresh_worker(self) -> None:
+        self.junk.refresh()
+        GLib.idle_add(self.cleanup_view.populate, self.junk)
+
+    def _confirm_clean(self) -> None:
+        total = self.junk.total_files()
+        if total == 0:
+            self.cleanup_view.set_status("Sin basura detectable para limpiar")
+            return
+        size = self.junk.total_size_mb()
+        message = f"¿Enviar a la Papelera {total} archivos ({size:.2f} MB)?"
+
+        if hasattr(Adw, "MessageDialog"):
+            dialog = Adw.MessageDialog(
+                transient_for=self, heading="Limpiar todo", body=message
+            )
+            dialog.add_response("cancel", "Cancelar")
+            dialog.add_response("clean", "Limpiar")
+            dialog.set_default_response("cancel")
+            dialog.connect("response", self._on_clean_response_new)
+            dialog.present()
+            return
+
+        dialog = Gtk.Dialog(title="Limpiar todo", transient_for=self, modal=True)
+        dialog.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Limpiar", Gtk.ResponseType.ACCEPT)
+        label = Gtk.Label(label=message)
+        label.set_margin_top(18)
+        label.set_margin_bottom(18)
+        label.set_margin_start(18)
+        label.set_margin_end(18)
+        dialog.get_content_area().append(label)
+        dialog.connect("response", self._on_clean_response_legacy)
+        dialog.present()
+
+    def _on_clean_response_new(self, dialog: Adw.MessageDialog, response: str) -> None:
+        dialog.destroy()
+        if response == "clean":
+            self._begin_cleanup()
+
+    def _on_clean_response_legacy(self, dialog: Gtk.Dialog, response: int) -> None:
+        dialog.destroy()
+        if response == Gtk.ResponseType.ACCEPT:
+            self._begin_cleanup()
+
+    def _begin_cleanup(self) -> None:
+        if self._cleaning:
+            return
+        self._cleaning = True
+        self.cleanup_view.set_cleaning(True)
+        thread = threading.Thread(target=self._cleanup_worker, daemon=True)
+        thread.start()
+
+    def _cleanup_worker(self) -> None:
+        self.junk.refresh()
+        total = self.junk.total_files()
+        done = 0
+        for cat in self.junk.categories:
+            if getattr(cat, "empty", False):
+                empty_trash()
+                done += len(cat.files)
+                GLib.idle_add(self.cleanup_view.emit, "cleanup-progress", done, total)
+            else:
+                for file_path in cat.files:
+                    trash_file(file_path)
+                    done += 1
+                    if done == total or done % 10 == 0:
+                        GLib.idle_add(
+                            self.cleanup_view.emit, "cleanup-progress", done, total
+                        )
+        self.junk.refresh()
+        GLib.idle_add(self.cleanup_view.emit, "cleanup-finished")
+
+    def _on_cleanup_progress(self, _view, done: int, total: int) -> None:
+        fraction = 1.0 if total <= 0 else min(done / total, 1.0)
+        self.cleanup_view.progress_bar.set_fraction(fraction)
+        self.cleanup_view.progress_bar.set_text(f"{done} / {total}")
+
+    def _on_cleanup_finished(self, _view) -> None:
+        self._cleaning = False
+        self.cleanup_view.set_cleaning(False)
+        self.cleanup_view.populate(self.junk)
+        self.cleanup_view.set_status(
+            f"Limpieza completada — {self.junk.total_files()} archivos restantes"
+        )
 
     def _on_select_folder(self, _button: Gtk.Button) -> None:
         if hasattr(Gtk, "FileDialog"):
@@ -296,6 +544,15 @@ class MainWindow(Adw.ApplicationWindow):
 class LeocleanApp(Adw.Application):
     def __init__(self) -> None:
         super().__init__(application_id="io.github.leoclean")
+
+        provider = Gtk.CssProvider()
+        provider.load_from_string(CSS)
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(),
+            provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+        )
+
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
         self.connect("activate", self.on_activate)
 
