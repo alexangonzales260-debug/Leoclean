@@ -27,7 +27,7 @@ class FilesView(Gtk.ScrolledWindow):
         self.status_label.add_css_class("dim-label")
         box.append(self.status_label)
 
-        self.progress_bar = Adw.ProgressBar()
+        self.progress_bar = Gtk.ProgressBar()
         self.progress_bar.set_fraction(0.0)
         self.progress_bar.set_visible(False)
         box.append(self.progress_bar)
@@ -41,14 +41,11 @@ class FilesView(Gtk.ScrolledWindow):
 
         self._pulse_id: int | None = None
 
-    def _format_mb(self, size_mb: float) -> str:
-        return f"{size_mb:.2f} MB"
-
     def _add_row(self, f: LargeFile) -> None:
         row = Adw.ActionRow(title=pathlib.Path(f.path).name)
         row.set_subtitle(f.path)
 
-        size_label = Gtk.Label(label=self._format_mb(f.size_mb))
+        size_label = Gtk.Label(label=f"{f.size_mb:.2f} MB")
         size_label.add_css_class("dim-label")
         row.add_suffix(size_label)
 
@@ -99,11 +96,13 @@ class MainWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application, default_path: str) -> None:
         super().__init__(application=app)
         self.set_default_size(980, 640)
-        self.set_title("Leoclean")
         self.scanner = DiskScanner(default_path, top_n=100)
         self._current_path = default_path
 
         headerbar = Adw.HeaderBar()
+        self.title_widget = Adw.WindowTitle(title="Leoclean", subtitle=default_path)
+        headerbar.set_title_widget(self.title_widget)
+
         scan_button = Gtk.Button(icon_name="folder-open-symbolic")
         scan_button.set_tooltip_text("Seleccionar carpeta y escanear")
         scan_button.add_css_class("flat")
@@ -119,21 +118,16 @@ class MainWindow(Adw.ApplicationWindow):
         toolbar = Adw.ToolbarView()
         toolbar.add_top_bar(headerbar)
 
-        leaflet = Adw.Leaflet()
-        leaflet.props.can_navigate_back = True
-
+        content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         sidebar = self._build_sidebar()
-        leaflet.add_named(sidebar, "sidebar")
+        content.append(sidebar)
 
         self.files_view = FilesView()
-        self.nav = Adw.NavigationView()
-        nav_page = Adw.NavigationPage(title="Archivos grandes")
-        nav_page.set_child(self.files_view)
-        self.nav.add(nav_page)
-        leaflet.add_named(self.nav, "content")
-        leaflet.set_visible_child_name("content")
+        self.files_view.set_vexpand(True)
+        self.files_view.set_hexpand(True)
+        content.append(self.files_view)
 
-        toolbar.set_content(leaflet)
+        toolbar.set_content(content)
         self.set_content(toolbar)
 
         self._start_scan()
@@ -160,6 +154,12 @@ class MainWindow(Adw.ApplicationWindow):
         scroller.add_css_class("navigation-sidebar")
         return scroller
 
+    def _set_folder(self, path: str) -> None:
+        self._current_path = path
+        self.title_widget.set_subtitle(path)
+        self.scanner = DiskScanner(path, top_n=100)
+        self._start_scan()
+
     def _start_scan(self) -> None:
         self.files_view.set_scanning(self._current_path)
         thread = threading.Thread(target=self._scan_worker, daemon=True)
@@ -175,21 +175,32 @@ class MainWindow(Adw.ApplicationWindow):
         GLib.idle_add(self.files_view.show_results, files, self._current_path, error)
 
     def _on_select_folder(self, _button: Gtk.Button) -> None:
-        dialog = Gtk.FileDialog()
-        if hasattr(dialog, "select_folder"):
+        if hasattr(Gtk, "FileDialog"):
+            dialog = Gtk.FileDialog()
             dialog.select_folder(callback=self._on_folder_selected)
-        else:
-            self.files_view.show_results([], self._current_path, "Gtk.FileDialog.select_folder no disponible")
+            return
+
+        chooser = Gtk.FileChooserNative(
+            title="Seleccionar carpeta",
+            transient_for=self,
+            action=Gtk.FileChooserAction.SELECT_FOLDER,
+        )
+        chooser.connect("response", self._on_chooser_response)
+        chooser.show()
 
     def _on_folder_selected(self, dialog: Gtk.FileDialog, result: Gio.Task) -> None:
         try:
-            folder = dialog.select_folder_finish(result)
-            path = folder.get_path()
+            folder = dialog.select_folder_finish(result).get_path()
         except GLib.Error:
             return
-        self._current_path = path
-        self.scanner = DiskScanner(path, top_n=100)
-        self._start_scan()
+        self._set_folder(folder)
+
+    def _on_chooser_response(self, chooser: Gtk.FileChooserNative, response: int) -> None:
+        if response == Gtk.ResponseType.ACCEPT:
+            file = chooser.get_file()
+            if file is not None:
+                self._set_folder(file.get_path())
+        chooser.unref()
 
 
 class LeocleanApp(Adw.Application):

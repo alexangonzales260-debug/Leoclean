@@ -17,14 +17,17 @@ mkdir -p "$STAGE"/usr/lib/python3/dist-packages/"$PKG"/core
 mkdir -p "$STAGE"/usr/share/doc/"$PKG"
 mkdir -p "$STAGE"/usr/share/applications
 
-# Instalables
-install -Dm755 main.py "$STAGE"/usr/bin/$PKG
+# --- INYECCIÓN AUTOMÁTICA DEL SHEBANG ---
+echo '#!/usr/bin/env python3' > "$STAGE"/usr/bin/$PKG
+cat main.py >> "$STAGE"/usr/bin/$PKG
+chmod 755 "$STAGE"/usr/bin/$PKG
+# ----------------------------------------
+
 cp "$PKG"/__init__.py      "$STAGE"/usr/lib/python3/dist-packages/$PKG/
 cp "$PKG"/core/__init__.py "$STAGE"/usr/lib/python3/dist-packages/$PKG/core/
 cp "$PKG"/core/scanner.py  "$STAGE"/usr/lib/python3/dist-packages/$PKG/core/
 gzip -9nc debian/changelog > "$STAGE"/usr/share/doc/$PKG/changelog.gz
 
-# Entrada de menú GNOME
 cat > "$STAGE"/usr/share/applications/leoclean.desktop <<'DESKTOP'
 [Desktop Entry]
 Type=Application
@@ -37,13 +40,11 @@ Categories=Utility;System;
 Keywords=disk;cleaner;storage;
 DESKTOP
 
-# Icono (opcional: salta si no existe)
 if [ -f "$PKG"/../data/icons/leoclean.svg ]; then
   install -Dm644 "$PKG"/../data/icons/leoclean.svg \
     "$STAGE"/usr/share/icons/hicolor/scalable/apps/leoclean.svg
 fi
 
-# Control mínimo (sin substvars para dpkg-deb)
 cat > "$STAGE"/DEBIAN/control <<CONTROL
 Package: $PKG
 Version: $VERSION
