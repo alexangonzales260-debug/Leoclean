@@ -1,0 +1,14 @@
+Source: leoclean
+Section: utils
+Priority: optional
+Maintainer: Tu Nombre <tu@email.com>
+Build-Depends: debhelper-compat (= 13), dh-python, python3
+Standards-Version: 4.6.2
+
+Package: leoclean
+Architecture: all
+Depends: ${python3:Depends}, ${misc:Depends}, python3-gi,
+         gir1.2-gtk-4.0, gir1.2-adw-1, python3-filetype
+Description: Limpieza y análisis de disco para GNOME
+ Herramienta nativa GTK4/Libadwaita que escanea directorios y
+ muestra los archivos más grandes con su tamaño y tipo MIME.

@@ -1,0 +1,7 @@
+leoclean (0.1.0-1) unstable; urgency=medium
+
+  * Primer empaquetado.
+  * Motor de escaneo (scanner.py) con tipos MIME.
+  * UI GTK4 + Libadwaita con barra lateral y archivos más grandes.
+
+ -- Tu Nombre <tu@email.com>  Tue, 18 Aug 2026 17:00:00 +0200

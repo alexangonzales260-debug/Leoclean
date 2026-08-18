@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Leoclean
+Comment=Limpieza y análisis de disco para GNOME
+Exec=leoclean
+Icon=leoclean
+Terminal=false
+Categories=Utility;System;
+Keywords=disk;cleaner;storage;
