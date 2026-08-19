@@ -2,6 +2,7 @@
 import pathlib
 import sys
 import threading
+import time
 
 import gi
 
@@ -11,6 +12,7 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
+from leoclean.core import autostart, health
 from leoclean.core.cleaner import JunkScanner, empty_trash, trash_file
 from leoclean.core.scanner import (
     CATEGORIES,
@@ -66,6 +68,16 @@ window.background {
 .scan-button label {
     font-weight: bold;
     font-size: 16px;
+}
+
+.scan-button.small {
+    min-width: 110px;
+    min-height: 44px;
+    border-radius: 9999px;
+}
+
+.scan-button.small label {
+    font-size: 14px;
 }
 """
 
@@ -167,12 +179,9 @@ class FilesView(Gtk.ScrolledWindow):
         self._rows.append((f, row))
 
     def clear_rows(self) -> None:
-        child = self.group.get_first_child()
-        while child is not None:
-            next_child = child.get_next_sibling()
-            if isinstance(child, Adw.ActionRow):
-                self.group.remove(child)
-            child = next_child
+        for _f, row in self._rows:
+            self.group.remove(row)
+        self._rows.clear()
 
     def set_scanning(self, folder: str) -> None:
         self._rows = []
@@ -268,18 +277,16 @@ class CleanupView(Gtk.ScrolledWindow):
 
         self.group = Adw.PreferencesGroup(title="Categorías de limpieza", description="")
         box.append(self.group)
+        self._rows: list[Adw.ActionRow] = []
 
         clamp = Adw.Clamp(maximum_size=900)
         clamp.set_child(box)
         self.set_child(clamp)
 
     def clear_rows(self) -> None:
-        child = self.group.get_first_child()
-        while child is not None:
-            next_child = child.get_next_sibling()
-            if isinstance(child, Adw.ActionRow):
-                self.group.remove(child)
-            child = next_child
+        for row in self._rows:
+            self.group.remove(row)
+        self._rows.clear()
 
     def populate(self, junk_scanner: JunkScanner) -> None:
         self.clear_rows()
@@ -292,6 +299,7 @@ class CleanupView(Gtk.ScrolledWindow):
             size_label.add_css_class("dim-label")
             row.add_suffix(size_label)
             self.group.add(row)
+            self._rows.append(row)
 
     def set_status(self, text: str) -> None:
         self.status_label.set_label(text)
@@ -304,6 +312,149 @@ class CleanupView(Gtk.ScrolledWindow):
             self.progress_bar.set_fraction(0.0)
         else:
             self.progress_bar.set_visible(False)
+
+
+def collect_health() -> dict[str, str]:
+    data: dict[str, str] = {}
+
+    usage = health.disk_usage()
+    root = usage.get("/")
+    home = usage.get("/home")
+    for key, entry in (("Disco /", root), ("Disco /home", home)):
+        if entry is None:
+            data[key] = "No disponible"
+        else:
+            data[key] = (
+                f"{entry['used_gb']:.1f} de {entry['total_gb']:.1f} GB usados"
+                f" ({entry['percent']:.0f}%)"
+            )
+
+    mem = health.mem_info()
+    if mem is None:
+        data["Memoria"] = "No disponible"
+    else:
+        data["Memoria"] = (
+            f"{mem['available_gb']:.1f} GB libres de {mem['total_gb']:.1f} GB"
+        )
+
+    temp = health.cpu_temp()
+    data["CPU"] = f"{temp:.1f} °C" if temp is not None else "No disponible"
+
+    level = health.battery()
+    data["Batería"] = f"{level}%" if level is not None else "Sin batería"
+
+    return data
+
+
+class HealthView(Gtk.ScrolledWindow):
+    def __init__(self, on_refresh=None) -> None:
+        super().__init__()
+        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_margin_top(24)
+        box.set_margin_bottom(24)
+        box.set_margin_start(24)
+        box.set_margin_end(24)
+
+        button_holder = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, halign=Gtk.Align.CENTER)
+        refresh_button = Gtk.Button(label="ACTUALIZAR")
+        refresh_button.add_css_class("scan-button")
+        refresh_button.add_css_class("small")
+        if on_refresh is not None:
+            refresh_button.connect("clicked", lambda _b: on_refresh())
+        button_holder.append(refresh_button)
+        box.append(button_holder)
+
+        self.status_label = Gtk.Label(label="…", xalign=0.0)
+        self.status_label.add_css_class("dim-label")
+        box.append(self.status_label)
+
+        self._cards: dict[str, Gtk.Label] = {}
+
+        row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        row2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        for title in ("Disco /", "Disco /home", "Memoria"):
+            row1.append(self._make_card(title))
+        for title in ("CPU", "Batería"):
+            row2.append(self._make_card(title))
+        box.append(row1)
+        box.append(row2)
+
+        clamp = Adw.Clamp(maximum_size=900)
+        clamp.set_child(box)
+        self.set_child(clamp)
+
+    def _make_card(self, title: str) -> Gtk.Widget:
+        value_label = Gtk.Label(label="—", xalign=0.0)
+        value_label.add_css_class("title-2")
+        title_label = Gtk.Label(label=title, xalign=0.0)
+        title_label.add_css_class("dim-label")
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        card.append(value_label)
+        card.append(title_label)
+        card.set_hexpand(True)
+        card.add_css_class("card")
+        self._cards[title] = value_label
+        return card
+
+    def update(self, data: dict[str, str]) -> None:
+        for title, value in data.items():
+            if title in self._cards:
+                self._cards[title].set_label(value)
+        self.status_label.set_label(f"Actualizado a las {time.strftime('%H:%M:%S')}")
+
+
+class AutostartView(Gtk.ScrolledWindow):
+    def __init__(self, on_toggle=None) -> None:
+        super().__init__()
+        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_margin_top(24)
+        box.set_margin_bottom(24)
+        box.set_margin_start(24)
+        box.set_margin_end(24)
+
+        self.status_label = Gtk.Label(label="…", xalign=0.0)
+        self.status_label.add_css_class("dim-label")
+        box.append(self.status_label)
+
+        self.group = Adw.PreferencesGroup(title="Programas de inicio", description="")
+        box.append(self.group)
+        self._rows: list[Adw.ActionRow] = []
+        self._on_toggle = on_toggle
+
+        clamp = Adw.Clamp(maximum_size=900)
+        clamp.set_child(box)
+        self.set_child(clamp)
+
+    def clear_rows(self) -> None:
+        for row in self._rows:
+            self.group.remove(row)
+        self._rows.clear()
+
+    def _on_switch_state(self, switch: Gtk.Switch, state: bool, entry: dict) -> bool:
+        if self._on_toggle is not None:
+            self._on_toggle(entry, state)
+        return True
+
+    def populate(self, entries: list[dict]) -> None:
+        self.clear_rows()
+        for entry in entries:
+            row = Adw.ActionRow(title=entry["name"])
+            subtitle = entry["comment"] or "Sin descripción"
+            row.set_subtitle(f"{subtitle} · {entry['origin']}")
+
+            switch = Gtk.Switch()
+            switch.set_active(entry["enabled"])
+            switch.connect("state-set", self._on_switch_state, entry)
+            row.set_activatable_widget(switch)
+            row.add_suffix(switch)
+
+            self.group.add(row)
+            self._rows.append(row)
+        self.status_label.set_label(f"{len(entries)} programas de inicio")
 
 
 def _placeholder_view(text: str) -> Gtk.Widget:
@@ -358,12 +509,22 @@ class MainWindow(Adw.ApplicationWindow):
         self.cleanup_view.connect("cleanup-progress", self._on_cleanup_progress)
         self.cleanup_view.connect("cleanup-finished", self._on_cleanup_finished)
 
+        self.health_view = HealthView(on_refresh=self._refresh_health)
+        self.health_view.set_vexpand(True)
+        self.health_view.set_hexpand(True)
+
+        self.autostart_view = AutostartView(on_toggle=self._on_autostart_toggle)
+        self.autostart_view.set_vexpand(True)
+        self.autostart_view.set_hexpand(True)
+
         self.stack = Gtk.Stack()
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.stack.add_named(self.files_view, "archivos")
         self.stack.add_named(self.cleanup_view, "limpieza")
+        self.stack.add_named(self.health_view, "salud")
+        self.stack.add_named(self.autostart_view, "arranque")
         for name, _icon, key in self.MODULES:
-            if key not in ("archivos", "limpieza"):
+            if key not in ("archivos", "limpieza", "salud", "arranque"):
                 self.stack.add_named(_placeholder_view(name), key)
         self.stack.set_vexpand(True)
         self.stack.set_hexpand(True)
@@ -378,6 +539,8 @@ class MainWindow(Adw.ApplicationWindow):
         self.stack.set_visible_child_name("archivos")
         self._start_scan()
         self._refresh_cleanup_panel()
+        self._refresh_health()
+        self._refresh_autostart()
 
     def _build_sidebar(self) -> Gtk.Widget:
         listbox = Gtk.ListBox()
@@ -429,6 +592,25 @@ class MainWindow(Adw.ApplicationWindow):
     def _cleanup_refresh_worker(self) -> None:
         self.junk.refresh()
         GLib.idle_add(self.cleanup_view.populate, self.junk)
+
+    def _refresh_health(self) -> None:
+        thread = threading.Thread(target=self._health_worker, daemon=True)
+        thread.start()
+
+    def _health_worker(self) -> None:
+        data = collect_health()
+        GLib.idle_add(self.health_view.update, data)
+
+    def _refresh_autostart(self) -> None:
+        thread = threading.Thread(target=self._autostart_worker, daemon=True)
+        thread.start()
+
+    def _autostart_worker(self) -> None:
+        entries = autostart.list_entries()
+        GLib.idle_add(self.autostart_view.populate, entries)
+
+    def _on_autostart_toggle(self, entry: dict, enabled: bool) -> None:
+        autostart.set_enabled(entry, enabled)
 
     def _confirm_clean(self) -> None:
         total = self.junk.total_files()
